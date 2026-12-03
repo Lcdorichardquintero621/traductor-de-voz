@@ -272,10 +272,40 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         return 1.0 - lev(x, y).toDouble() / m
     }
 
+    // Quita símbolos raros del OCR y letras sueltas (la voz las deletrea)
+    private val junkRe = Regex("[^\\p{L}\\p{N} .,!?'¿¡:;-]")
+    private val keepSingle = setOf("a", "A", "I", "e", "o", "y", "à", "è", "é")
+
+    private fun tidy(s: String): String {
+        val t = s.replace(junkRe, " ")
+        return t.split(" ").filter { w ->
+            val core = w.trim('.', ',', '!', '?', ':', ';', '-', '\'', '¿', '¡')
+            core.isNotEmpty() && (core.length > 1 || core.any { it.isDigit() } || core in keepSingle)
+        }.joinToString(" ")
+    }
+
+    // Si todo viene en MAYÚSCULAS la voz deletrea: lo pasamos a minúsculas normales
+    private fun fixCase(s: String): String {
+        val letters = s.filter { it.isLetter() }
+        if (letters.length < 3) return s
+        if (letters.count { it.isUpperCase() }.toDouble() / letters.length < 0.7) return s
+        val sb = StringBuilder(); var cap = true
+        for (c in s.lowercase()) {
+            if (cap && c.isLetter()) { sb.append(c.uppercaseChar()); cap = false } else sb.append(c)
+            if (c == '.' || c == '!' || c == '?') cap = true
+        }
+        return sb.toString()
+    }
+
+    private fun speakable(es: String): String = tidy(es).split(" ").joinToString(" ") { w ->
+        val l = w.filter { it.isLetter() }
+        if (l.length >= 2 && l.all { it.isUpperCase() }) w.lowercase() else w
+    }
+
     private fun onOcr(raw: String) {
         if (!alive) return
-        val cand = raw.split("\n").map { it.replace(timeRe, "").trim() }
-            .filter { l -> l.count { it.isLetter() } >= 2 }.joinToString(" ")
+        val cand = fixCase(tidy(raw.split("\n").map { it.replace(timeRe, "").trim() }
+            .filter { l -> l.count { it.isLetter() } >= 2 }.joinToString(" ")))
         read = if (raw.isBlank()) "(nada en la zona)" else raw.replace("\n", " / ").take(150)
         if (cand.isBlank()) {
             emptyCount++; stable = 0; lastCand = ""
@@ -291,13 +321,13 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
 
     private fun translate(text: String) {
         translator?.translate(text)
-            ?.addOnSuccessListener { es -> spoken = es; publish(true); speak(es) }
+            ?.addOnSuccessListener { es -> spoken = es; publish(true); speak(speakable(es)) }
             ?.addOnFailureListener { spoken = "ERROR al traducir: ${it.message}"; publish(true) }
     }
 
     private fun speak(es: String) {
-        if (!ttsReady) return
-        if (pending > 2) { tts?.stop(); pending = 0 }
+        if (!ttsReady || es.isBlank()) return
+        if (pending > 3) { tts?.stop(); pending = 0 }
         pending++
         updateRate()
         requestDuck()
@@ -326,7 +356,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         hasFocus = false
     }
 
-    private fun updateRate() { tts?.setSpeechRate((1.0f + 0.15f * pending).coerceAtMost(1.6f)) }
+    private fun updateRate() { tts?.setSpeechRate((1.0f + 0.12f * maxOf(0, pending - 1)).coerceAtMost(1.4f)) }
 
     private fun cleanup() {
         alive = false; ready = false

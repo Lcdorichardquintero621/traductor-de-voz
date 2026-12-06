@@ -258,7 +258,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         3 -> 0f to 1f
         4 -> 0f to 1f
         5 -> customTop to maxOf(customBot, customTop + 0.05f).coerceAtMost(1f)
-        else -> if (w > hg) 0.62f to 0.97f else 0f to 1f   // vertical: pantalla completa, solo texto centrado
+        else -> if (w > hg) 0.62f to 0.97f else 0.10f to 0.31f
     }
 
     private fun toBitmap(img: Image): Bitmap {
@@ -307,7 +307,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         val hh = ((hg * bot).toInt() - y0).coerceIn(1, hg - y0)
         val crop = Bitmap.createBitmap(bmp, 0, y0, bmp.width, hh)
         bmp.recycle()
-        val smart = zone == 4 || (zone == 0 && w <= hg)
+        val smart = zone == 4
         screenInfo = "${w}x$hg ${if (w > hg) "horizontal" else "vertical"}, zona ${(top * 100).toInt()}-${(bot * 100).toInt()}%" +
             if (smart) ", solo texto centrado" else ""
         if (busy || !ready) { crop.recycle(); return }
@@ -476,7 +476,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         val lines = raw.split("\n").map { it.replace(timeRe, "").trim() }.filter { lineOk(it) }
         val latin = lines.filter { scriptOf(it) == 0 }
         val id = langId
-        if (!auto || id == null || latin.isEmpty()) { processLines(raw, lines, used); return }
+        if (!auto || id == null || latin.isEmpty() || !(zone == 3 || zone == 4)) { processLines(raw, lines, used); return }
         // En español = casi siempre texto de la propia app (botones, avisos): se descarta línea por línea
         val results = HashMap<String, String>()
         var left = latin.size
@@ -539,7 +539,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private fun deliver(l: String, cand: String) {
         if (!alive) return
         if (l == "es") {   // ya está en español: no se repite (suele ser texto de la propia app)
-            noiseUntil = SystemClock.uptimeMillis() + 4000
+            if (zone == 3 || zone == 4) noiseUntil = SystemClock.uptimeMillis() + 4000
             spoken = "(ya está en español, no se lee)"; publish(true); return
         }
         lang = l; setLangText()

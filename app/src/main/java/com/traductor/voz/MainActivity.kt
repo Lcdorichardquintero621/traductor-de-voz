@@ -39,12 +39,16 @@ class MainActivity : Activity() {
         "id" to "Subtítulos en indonesio", "pt" to "Subtítulos en portugués",
         "fr" to "Subtítulos en francés", "it" to "Subtítulos en italiano", "de" to "Subtítulos en alemán")
     private val zones = listOf("Zona: automática", "Zona: horizontal (pantalla completa)",
-        "Zona: vertical (video arriba)", "Zona: toda la pantalla")
+        "Zona: vertical (video arriba)", "Zona: toda la pantalla",
+        "Zona: pantalla completa, solo texto centrado (Facebook, TikTok)", "Zona: personalizada (yo elijo)")
     private val audios = listOf("Audio: bajar el volumen del anime mientras habla (recomendado)",
         "Audio: voz por el volumen de alarma (independiente)", "Audio: sin cambios")
     private var selAudio = 0
     private var selLang = 0
     private var selZone = 0
+    private var seekTop = 55
+    private var seekBot = 90
+    private var customBox: LinearLayout? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -117,7 +121,33 @@ class MainActivity : Activity() {
         }, lp(16))
 
         root.addView(spinner(langs.map { it.second }) { selLang = it }, lp(14))
-        root.addView(spinner(zones) { selZone = it }, lp(8))
+        root.addView(spinner(zones) { selZone = it; customBox?.visibility = if (it == 5) View.VISIBLE else View.GONE }, lp(8))
+
+        // Zona personalizada: 0 % es arriba y 100 % es abajo
+        val lbl = TextView(this).apply { textSize = 13f; setTextColor(INK) }
+        fun upd() { lbl.text = "Leer desde el $seekTop % hasta el $seekBot % de la altura de la pantalla (0 % = arriba, 100 % = abajo)" }
+        fun bar(start: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
+            max = 100; progress = start
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { onChange(p); upd() }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        val zoneBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = box(Color.WHITE, LEAF, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            addView(lbl)
+            addView(TextView(this@MainActivity).apply { text = "Desde (arriba)"; textSize = 12f; setTextColor(INK) })
+            addView(bar(seekTop) { seekTop = it })
+            addView(TextView(this@MainActivity).apply { text = "Hasta (abajo)"; textSize = 12f; setTextColor(INK) })
+            addView(bar(seekBot) { seekBot = it })
+        }
+        customBox = zoneBox
+        upd()
+        root.addView(zoneBox, lp(8))
         root.addView(spinner(audios) { selAudio = it }, lp(8))
 
         btn = Button(this).apply {
@@ -196,6 +226,8 @@ class MainActivity : Activity() {
                 .putExtra(TranslatorService.EXTRA_DATA, data)
                 .putExtra(TranslatorService.EXTRA_SRC, langs[selLang].first)
                 .putExtra(TranslatorService.EXTRA_ZONE, selZone)
+                .putExtra(TranslatorService.EXTRA_TOP, seekTop / 100f)
+                .putExtra(TranslatorService.EXTRA_BOT, seekBot / 100f)
                 .putExtra(TranslatorService.EXTRA_AUDIO, selAudio))
             TranslatorService.running = true
             refresh()

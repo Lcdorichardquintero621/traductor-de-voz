@@ -32,7 +32,11 @@ class MainActivity : Activity() {
 
     private lateinit var btn: Button
     private lateinit var status: TextView
-    private val langs = listOf("en" to "Subtítulos en inglés", "pt" to "Subtítulos en portugués",
+    private lateinit var banner: TextView
+    private val langs = listOf("auto" to "Idioma: automático (recomendado)", "en" to "Subtítulos en inglés", "ja" to "Subtítulos en japonés 日本語",
+        "zh" to "Subtítulos en chino 中文", "ko" to "Subtítulos en coreano 한국어",
+        "hi" to "Subtítulos en hindi हिन्दी", "vi" to "Subtítulos en vietnamita",
+        "id" to "Subtítulos en indonesio", "pt" to "Subtítulos en portugués",
         "fr" to "Subtítulos en francés", "it" to "Subtítulos en italiano", "de" to "Subtítulos en alemán")
     private val zones = listOf("Zona: automática", "Zona: horizontal (pantalla completa)",
         "Zona: vertical (video arriba)", "Zona: toda la pantalla")
@@ -123,6 +127,13 @@ class MainActivity : Activity() {
         }
         root.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(16) })
 
+        banner = TextView(this).apply {
+            textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK); gravity = Gravity.CENTER
+            background = box(Color.parseColor("#FFF3B0"), YELLOW, 18)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        root.addView(banner, lp(16))
+
         root.addView(TextView(this).apply {
             text = "🎬 Lo que está pasando"; textSize = 14f; setTextColor(TEAL); typeface = Typeface.DEFAULT_BOLD
         }, lp(18))
@@ -139,13 +150,16 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         TranslatorService.onStatus = { status.text = it; refresh() }
+        TranslatorService.onLang = { banner.text = it }
         status.text = TranslatorService.lastReport
+        banner.text = TranslatorService.langText
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
         TranslatorService.onStatus = null
+        TranslatorService.onLang = null
     }
 
     private fun refresh() {

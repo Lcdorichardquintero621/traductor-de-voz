@@ -20,6 +20,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -27,6 +30,10 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.Locale
 
@@ -35,14 +42,17 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "stop"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
-        const val EXTRA_SRC = "src"
+        const val EXTRA_SRC = "src"      // "auto" o un código de idioma fijo
         const val EXTRA_ZONE = "zone"
         const val EXTRA_AUDIO = "audio"
         @Volatile var running = false
         @Volatile var lastReport = "Sin iniciar"
+        @Volatile var langText = "🌐 Idioma: —"
         var onStatus: ((String) -> Unit)? = null
+        var onLang: ((String) -> Unit)? = null
     }
 
+    // Escrituras = índice del lector de texto: 0 latino, 1 japonés, 2 chino, 3 coreano, 4 devanagari
     private val h = Handler(Looper.getMainLooper())
     private var thread: HandlerThread? = null
     private var bg: Handler? = null
@@ -52,11 +62,15 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private var reader: ImageReader? = null
     private var capW = 0
     private var capH = 0
-    private var ocr: TextRecognizer? = null
-    private var translator: Translator? = null
+    private val recs = arrayOfNulls<TextRecognizer>(5)
+    private val translators = HashMap<String, Translator>()
+    private val modelReady = HashSet<String>()
+    private val downloading = HashSet<String>()
+    private var langId: LanguageIdentifier? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var src = "en"
+    private var src = "auto"
+    private var auto = true
     private var zone = 0
     private var pending = 0
     private var audioMode = 0
@@ -67,11 +81,22 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var ready = false
     @Volatile private var busy = false
 
+    // Elección de lector de texto
+    @Volatile private var scriptIdx = 0
+    @Volatile private var scanIdx = 0
+    @Volatile private var emptyTicks = 0
+
     // Lectura de subtítulos
     private var lastCand = ""
     private var lastSpoken = ""
     private var stable = 0
     private var emptyCount = 0
+    private var lang = "-"
+    private var lastLatin = "en"
+    private var latinCand = ""
+    private var latinVotes = 0
+    private var waitLang: String? = null
+    private var waitText: String? = null
 
     // Panel
     private var state = "Iniciando..."
@@ -80,6 +105,19 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private var spoken = "-"
     private var voiceInfo = "iniciando..."
     private var lastPublish = 0L
+
+    private fun langName(l: String): String {
+        val es = Locale(l).getDisplayLanguage(Locale("es")).replaceFirstChar { it.uppercase() }
+        val own = Locale(l).getDisplayLanguage(Locale(l))
+        return if (own.isNotBlank() && !own.equals(es, true)) "$es ($own)" else es
+    }
+
+    private fun setLangText() {
+        val t = if (lang == "-") "🌐 Idioma: buscando subtítulos..."
+        else "🌐 ${if (auto) "Detectado" else "Fijo"}: ${langName(lang)} → Español"
+        langText = t
+        onLang?.invoke(t)
+    }
 
     private fun publish(force: Boolean = false) {
         val now = SystemClock.uptimeMillis()
@@ -122,30 +160,32 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         else intent?.getParcelableExtra(EXTRA_DATA)
         if (data == null) { stopSelf(); return START_NOT_STICKY }
         cleanup()
-        src = intent?.getStringExtra(EXTRA_SRC) ?: "en"
+        src = intent?.getStringExtra(EXTRA_SRC) ?: "auto"
+        auto = src == "auto"
         zone = intent?.getIntExtra(EXTRA_ZONE, 0) ?: 0
         audioMode = intent?.getIntExtra(EXTRA_AUDIO, 0) ?: 0
         am = getSystemService(AudioManager::class.java)
         read = "-"; spoken = "-"; voiceInfo = "iniciando..."; screenInfo = "-"
         lastCand = ""; lastSpoken = ""; stable = 0; emptyCount = 0
+        lang = if (auto) "-" else src
+        lastLatin = "en"; latinCand = ""; latinVotes = 0
+        scriptIdx = if (auto) 0 else scriptOfLang(src); scanIdx = scriptIdx; emptyTicks = 0
         startAsForeground()
         running = true; alive = true; ready = false; busy = false
-        ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        setLangText()
         tts = TextToSpeech(this, this)
-        translator = Translation.getClient(
-            TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(TranslateLanguage.SPANISH).build()
-        )
+        if (auto) langId = LanguageIdentification.getClient(
+            LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.6f).build())
         try {
             startProjection(code, data)
         } catch (e: Exception) {
             state = "No se pudo iniciar la captura de pantalla: ${e.message}"; publish(true)
             return START_NOT_STICKY
         }
-        state = "Preparando traducción (necesita internet la primera vez)..."
+        ready = true
+        state = if (auto) "Buscando subtítulos (idioma automático)..." else "Leyendo subtítulos..."
         publish(true)
-        translator!!.downloadModelIfNeeded()
-            .addOnSuccessListener { ready = true; state = "Leyendo subtítulos..."; publish(true) }
-            .addOnFailureListener { state = "No se pudo bajar el idioma: ${it.message}"; publish(true) }
+        ensureModel(if (auto) "en" else src, null)   // deja lista la traducción más común
         return START_NOT_STICKY
     }
 
@@ -242,13 +282,70 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         screenInfo = "${w}x$hg ${if (w > hg) "horizontal" else "vertical"}, zona ${(top * 100).toInt()}-${(bot * 100).toInt()}%"
         if (busy || !ready) { crop.recycle(); return }
         busy = true
-        ocr?.process(InputImage.fromBitmap(crop, 0))
-            ?.addOnSuccessListener { r -> busy = false; crop.recycle(); onOcr(r.text) }
-            ?.addOnFailureListener { busy = false; crop.recycle() }
+        val idx = if (!auto) scriptIdx else if (emptyTicks >= 4) scanIdx else scriptIdx
+        recognize(crop, idx) { text, used ->
+            crop.recycle(); busy = false
+            onOcr(text, used)
+        }
+    }
+
+    // ---- Lectores de texto ----
+    private fun rec(i: Int): TextRecognizer = recs[i] ?: when (i) {
+        1 -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        2 -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        3 -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+        4 -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+        else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }.also { recs[i] = it }
+
+    private fun runRec(crop: Bitmap, idx: Int, cb: (String) -> Unit) {
+        rec(idx).process(InputImage.fromBitmap(crop, 0))
+            .addOnSuccessListener { cb(it.text) }
+            .addOnFailureListener { cb("") }
+    }
+
+    // Si sale solo kanji (Han) no sabemos si es japonés o chino: probamos con el otro lector
+    private fun recognize(crop: Bitmap, idx: Int, done: (String, Int) -> Unit) {
+        runRec(crop, idx) { t ->
+            if (!auto || scriptOf(t) != 2) { done(t, idx); return@runRec }
+            when (idx) {
+                1 -> runRec(crop, 2) { t2 -> if (scriptOf(t2) == 2) done(t2, 2) else done(t, 1) }
+                2 -> runRec(crop, 1) { t1 -> if (scriptOf(t1) == 1) done(t1, 1) else done(t, 2) }
+                else -> done(t, idx)
+            }
+        }
+    }
+
+    private fun scriptOfLang(l: String) = when (l) { "ja" -> 1; "zh" -> 2; "ko" -> 3; "hi" -> 4; else -> 0 }
+
+    // 0 latino, 1 japonés (kana), 2 chino (solo Han), 3 coreano, 4 hindi, -1 nada
+    private fun scriptOf(t: String): Int {
+        var kana = 0; var han = 0; var hang = 0; var dev = 0; var lat = 0
+        for (c in t) {
+            when {
+                c in '\u3040'..'\u30FF' -> kana++
+                c in '\u4E00'..'\u9FFF' || c in '\u3400'..'\u4DBF' -> han++
+                c in '\uAC00'..'\uD7AF' || c in '\u1100'..'\u11FF' || c in '\u3130'..'\u318F' -> hang++
+                c in '\u0900'..'\u097F' -> dev++
+                c in '\u1E00'..'\u1EFF' -> lat++
+                c.isLetter() && c.code < 0x250 -> lat++
+            }
+        }
+        val cjk = kana + han
+        val best = maxOf(lat, cjk, hang, dev)
+        if (best == 0) return -1
+        return when (best) {
+            lat -> 0
+            cjk -> if (kana > 0) 1 else 2
+            hang -> 3
+            else -> 4
+        }
     }
 
     // ---- Lectura y traducción ----
     private val timeRe = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
+    private val junkRe = Regex("[^\\p{L}\\p{M}\\p{N} .,!?'¿¡:;-]")
+    private val keepSingle = setOf("a", "A", "I", "e", "o", "y", "à", "è", "é")
 
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
@@ -273,11 +370,9 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     }
 
     // Quita símbolos raros del OCR y letras sueltas (la voz las deletrea)
-    private val junkRe = Regex("[^\\p{L}\\p{N} .,!?'¿¡:;-]")
-    private val keepSingle = setOf("a", "A", "I", "e", "o", "y", "à", "è", "é")
-
-    private fun tidy(s: String): String {
+    private fun tidy(s: String, cjk: Boolean = false): String {
         val t = s.replace(junkRe, " ")
+        if (cjk) return t.split(" ").filter { it.isNotBlank() }.joinToString(" ")
         return t.split(" ").filter { w ->
             val core = w.trim('.', ',', '!', '?', ':', ';', '-', '\'', '¿', '¡')
             core.isNotEmpty() && (core.length > 1 || core.any { it.isDigit() } || core in keepSingle)
@@ -302,29 +397,103 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         if (l.length >= 2 && l.all { it.isUpperCase() }) w.lowercase() else w
     }
 
-    private fun onOcr(raw: String) {
-        if (!alive) return
-        val cand = fixCase(tidy(raw.split("\n").map { it.replace(timeRe, "").trim() }
-            .filter { l -> l.count { it.isLetter() } >= 2 }.joinToString(" ")))
-        read = if (raw.isBlank()) "(nada en la zona)" else raw.replace("\n", " / ").take(150)
-        if (cand.isBlank()) {
-            emptyCount++; stable = 0; lastCand = ""
-            if (emptyCount >= 3) lastSpoken = ""
-            publish(); return
-        }
-        emptyCount = 0
-        stable = if (lastCand.isNotEmpty() && sim(cand, lastCand) >= 0.9) stable + 1 else 1
-        lastCand = cand
-        if (stable >= 2 && sim(cand, lastSpoken) < 0.85) { lastSpoken = cand; translate(cand) }
+    private fun lineOk(l: String): Boolean {
+        val n = l.count { it.isLetter() }
+        return n >= 2 || (n >= 1 && l.any { it in '\u0900'..'\u097F' })
+    }
+
+    private fun emptyResult(msg: String) {
+        read = msg
+        emptyCount++; stable = 0; lastCand = ""; emptyTicks++
+        if (emptyCount >= 3) lastSpoken = ""
+        if (auto && emptyTicks >= 4) scanIdx = (scanIdx + 1) % 5   // busca el idioma probando otros lectores
         publish()
     }
 
-    private fun translate(text: String) {
-        translator?.translate(text)
-            ?.addOnSuccessListener { es -> spoken = es; publish(true); speak(speakable(es)) }
-            ?.addOnFailureListener { spoken = "ERROR al traducir: ${it.message}"; publish(true) }
+    private fun onOcr(raw: String, used: Int) {
+        if (!alive) return
+        val joined = raw.split("\n").map { it.replace(timeRe, "").trim() }.filter { lineOk(it) }.joinToString(" ")
+        val script = scriptOf(joined)
+        if (script < 0) { emptyResult(if (raw.isBlank()) "(nada en la zona)" else raw.replace("\n", " / ").take(150)); return }
+        // Texto latino lo acepta cualquier lector; los demás solo si el lector es el de su escritura
+        if (auto && script != 0 && used != script) { emptyResult("(descartado: ${raw.replace("\n", " / ").take(80)})"); return }
+        val cand = fixCase(tidy(joined, script in 1..3))
+        if (cand.isBlank()) { emptyResult("(nada en la zona)"); return }
+        read = raw.replace("\n", " / ").take(150)
+        emptyCount = 0; emptyTicks = 0
+        if (auto) { scriptIdx = script; scanIdx = script }
+        stable = if (lastCand.isNotEmpty() && sim(cand, lastCand) >= 0.9) stable + 1 else 1
+        lastCand = cand
+        if (stable >= 2 && sim(cand, lastSpoken) < 0.85) { lastSpoken = cand; identify(cand, script) }
+        publish()
     }
 
+    // ---- Idioma ----
+    private fun settleLatin(c: String): String {
+        val code = c.substringBefore("-")
+        if (c == "und" || c.contains("-") || TranslateLanguage.fromLanguageTag(code) == null) return lastLatin
+        if (code == lastLatin) { latinVotes = 0; latinCand = ""; return lastLatin }
+        if (code == latinCand) latinVotes++ else { latinCand = code; latinVotes = 1 }
+        if (latinVotes >= 2) { lastLatin = code; latinCand = ""; latinVotes = 0 }
+        return lastLatin
+    }
+
+    private fun identify(cand: String, script: Int) {
+        if (!auto) { deliver(src, cand); return }
+        when (script) {
+            1 -> deliver("ja", cand)
+            2 -> deliver("zh", cand)
+            3 -> deliver("ko", cand)
+            4 -> deliver("hi", cand)
+            else -> langId?.identifyLanguage(cand)
+                ?.addOnSuccessListener { c -> deliver(settleLatin(c), cand) }
+                ?.addOnFailureListener { deliver(lastLatin, cand) }
+        }
+    }
+
+    private fun deliver(l: String, cand: String) {
+        if (!alive) return
+        lang = l; setLangText()
+        if (l == "es") { spoken = cand; publish(true); speak(speakable(cand)); return }
+        if (TranslateLanguage.fromLanguageTag(l) == null) {
+            spoken = "(no puedo traducir este idioma: ${langName(l)})"; publish(true); return
+        }
+        if (l in modelReady) translateNow(l, cand) else ensureModel(l, cand)
+    }
+
+    private fun translatorFor(l: String): Translator = translators.getOrPut(l) {
+        Translation.getClient(TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.fromLanguageTag(l)!!)
+            .setTargetLanguage(TranslateLanguage.SPANISH).build())
+    }
+
+    // Baja el idioma de traducción la primera vez que se necesita
+    private fun ensureModel(l: String, text: String?) {
+        if (TranslateLanguage.fromLanguageTag(l) == null || l == "es") return
+        if (l in modelReady) { if (text != null) translateNow(l, text); return }
+        if (text != null) { waitLang = l; waitText = text }
+        if (!downloading.add(l)) return
+        if (text != null) { state = "Bajando traducción de ${langName(l)} (necesita internet)..."; publish(true) }
+        translatorFor(l).downloadModelIfNeeded()
+            .addOnSuccessListener {
+                modelReady.add(l); downloading.remove(l)
+                state = "Leyendo subtítulos..."; publish(true)
+                val w = waitText
+                if (waitLang == l && w != null) { waitText = null; translateNow(l, w) }
+            }
+            .addOnFailureListener {
+                downloading.remove(l)
+                state = "No se pudo bajar la traducción de ${langName(l)}: ${it.message}"; publish(true)
+            }
+    }
+
+    private fun translateNow(l: String, text: String) {
+        translatorFor(l).translate(text)
+            .addOnSuccessListener { es -> spoken = es; publish(true); speak(speakable(es)) }
+            .addOnFailureListener { spoken = "ERROR al traducir: ${it.message}"; publish(true) }
+    }
+
+    // ---- Voz ----
     private fun speak(es: String) {
         if (!ttsReady || es.isBlank()) return
         if (pending > 3) { tts?.stop(); pending = 0 }
@@ -339,7 +508,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         if (pending == 0) h.postDelayed({ if (pending == 0) releaseDuck() }, 500)
     }
 
-    // Pide a Android que baje el volumen del anime mientras habla la traducción
+    // Pide a Android que baje el volumen del video mientras habla la traducción
     private fun requestDuck() {
         if (audioMode != 0 || hasFocus) return
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -367,8 +536,11 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         display?.release(); display = null
         reader?.close(); reader = null
         projection?.stop(); projection = null; projCb = null
-        ocr?.close(); ocr = null
-        translator?.close(); translator = null
+        for (i in recs.indices) { recs[i]?.close(); recs[i] = null }
+        translators.values.forEach { it.close() }
+        translators.clear(); modelReady.clear(); downloading.clear()
+        waitLang = null; waitText = null
+        langId?.close(); langId = null
         releaseDuck()
         tts?.shutdown(); tts = null
         ttsReady = false; pending = 0
@@ -378,7 +550,9 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         cleanup()
         running = false
         lastReport = "Detenido"
+        langText = "🌐 Idioma: —"
         onStatus?.invoke(lastReport)
+        onLang?.invoke(langText)
         super.onDestroy()
     }
 }

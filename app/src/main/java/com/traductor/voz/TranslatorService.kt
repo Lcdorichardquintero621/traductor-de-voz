@@ -109,6 +109,8 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private var read = "-"
     private var spoken = "-"
     private var voiceInfo = "iniciando..."
+    private var readerInfo = "-"
+    @Volatile private var brightInfo = ""
     private var lastPublish = 0L
 
     private fun langName(l: String): String {
@@ -128,7 +130,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastPublish < 250) return
         lastPublish = now
-        lastReport = "Estado: $state\nPantalla: $screenInfo\nVoz en español: $voiceInfo\nLeí: $read\nTraducción: $spoken"
+        lastReport = "Estado: $state\nPantalla: $screenInfo$brightInfo\nLector: $readerInfo\nVoz en español: $voiceInfo\nLeí: $read\nTraducción: $spoken"
         onStatus?.invoke(lastReport)
     }
 
@@ -284,6 +286,22 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         }
         val img = reader?.acquireLatestImage() ?: return
         val bmp = try { toBitmap(img) } finally { img.close() }
+        run {   // brillo medio: si es casi 0, la app que ves está bloqueando la captura
+            var sum = 0L; var n = 0
+            val sx = maxOf(1, bmp.width / 24); val sy = maxOf(1, bmp.height / 24)
+            var yy = 0
+            while (yy < bmp.height) {
+                var xx = 0
+                while (xx < bmp.width) {
+                    val p = bmp.getPixel(xx, yy)
+                    sum += ((p shr 16 and 255) + (p shr 8 and 255) + (p and 255)) / 3; n++
+                    xx += sx
+                }
+                yy += sy
+            }
+            val mean = if (n > 0) sum / n else 0L
+            brightInfo = if (mean < 8) "  ⚠ PANTALLA NEGRA (brillo $mean): esa app puede estar bloqueando la captura" else ""
+        }
         val (top, bot) = zoneFor(w, hg)
         val y0 = (hg * top).toInt().coerceIn(0, hg - 1)
         val hh = ((hg * bot).toInt() - y0).coerceIn(1, hg - y0)
@@ -450,9 +468,33 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         publish()
     }
 
+    private fun readerName(i: Int) = listOf("Latino", "Japonés", "Chino", "Coreano", "Hindi").getOrElse(i) { "?" }
+
     private fun onOcr(raw: String, used: Int) {
         if (!alive) return
+        readerInfo = readerName(used) + if (auto) " (automático)" else " (fijo)"
         val lines = raw.split("\n").map { it.replace(timeRe, "").trim() }.filter { lineOk(it) }
+        val latin = lines.filter { scriptOf(it) == 0 }
+        val id = langId
+        if (!auto || id == null || latin.isEmpty()) { processLines(raw, lines, used); return }
+        // En español = casi siempre texto de la propia app (botones, avisos): se descarta línea por línea
+        val results = HashMap<String, String>()
+        var left = latin.size
+        for (l in latin) {
+            id.identifyLanguage(l).addOnCompleteListener { t ->
+                results[l] = if (t.isSuccessful) (t.result ?: "und") else "und"
+                left--
+                if (left == 0) {
+                    val kept = lines.filter { scriptOf(it) != 0 || results[it] != "es" }
+                    if (kept.isEmpty()) emptyResult("(solo texto en español de la app: ${raw.replace("\n", " / ").take(60)})")
+                    else processLines(raw, kept, used)
+                }
+            }
+        }
+    }
+
+    private fun processLines(raw: String, lines: List<String>, used: Int) {
+        if (!alive) return
         val nonLatin = lines.filter { scriptOf(it) in 1..4 }
         val joined = (if (nonLatin.isNotEmpty()) nonLatin else lines).joinToString(" ")
         val script = scriptOf(joined)

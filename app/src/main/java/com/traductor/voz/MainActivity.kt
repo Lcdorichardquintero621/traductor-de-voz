@@ -33,6 +33,9 @@ class MainActivity : Activity() {
     private lateinit var btn: Button
     private lateinit var status: TextView
     private lateinit var banner: TextView
+    private lateinit var testImg: ImageView
+    private lateinit var testOut: TextView
+    private var imageTest: ImageTest? = null
     private val langs = listOf("auto" to "Idioma: automático (recomendado)", "en" to "Subtítulos en inglés", "ja" to "Subtítulos en japonés 日本語",
         "zh" to "Subtítulos en chino 中文", "ko" to "Subtítulos en coreano 한국어",
         "hi" to "Subtítulos en hindi हिन्दी", "vi" to "Subtítulos en vietnamita",
@@ -157,6 +160,21 @@ class MainActivity : Activity() {
         }
         root.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(16) })
 
+        val testBtn = Button(this).apply {
+            text = "🧪 Probar con una captura (ver qué lee la app)"; isAllCaps = false; textSize = 14f
+            setTextColor(TEAL); stateListAnimator = null
+            background = box(Color.WHITE, TEAL, 24)
+            setOnClickListener { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" }, 30) }
+        }
+        root.addView(testBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
+        testImg = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
+        testOut = TextView(this).apply {
+            textSize = 13f; typeface = Typeface.MONOSPACE; setTextColor(INK)
+            background = box(Color.WHITE, LEAF, 16); setPadding(dp(12), dp(10), dp(12), dp(10)); visibility = View.GONE
+        }
+        root.addView(testImg, lp(10))
+        root.addView(testOut, lp(8))
+
         banner = TextView(this).apply {
             textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK); gravity = Gravity.CENTER
             background = box(Color.parseColor("#FFF3B0"), YELLOW, 18)
@@ -192,6 +210,8 @@ class MainActivity : Activity() {
         TranslatorService.onLang = null
     }
 
+    override fun onDestroy() { imageTest?.close(); super.onDestroy() }
+
     private fun refresh() {
         val on = TranslatorService.running
         btn.text = if (on) "■  Detener" else "▶  Empezar"
@@ -219,6 +239,19 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if (req == 30) {
+            val uri = data?.data
+            if (res == RESULT_OK && uri != null) {
+                imageTest?.close()
+                val t = ImageTest(this); imageTest = t
+                testOut.visibility = View.VISIBLE
+                t.run(uri, selZone, seekTop / 100f, seekBot / 100f) { text, bmp ->
+                    testOut.text = text
+                    if (bmp != null) { testImg.setImageBitmap(bmp); testImg.visibility = View.VISIBLE }
+                }
+            }
+            return
+        }
         if (req != 20) return
         if (res == RESULT_OK && data != null) {
             startForegroundService(Intent(this, TranslatorService::class.java)

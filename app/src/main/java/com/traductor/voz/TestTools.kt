@@ -71,13 +71,13 @@ class ImageTest(private val act: Activity) {
         val zn: Pair<Float, Float> = when (zone) {
             1 -> 0.62f to 0.97f
             2 -> 0.10f to 0.31f
-            3, 4 -> 0f to 1f
+            0, 3, 4 -> 0f to 1f
             5 -> cTop to maxOf(cBot, cTop + 0.05f).coerceAtMost(1f)
-            else -> if (w > h) 0.62f to 0.97f else 0.10f to 0.31f
+            else -> 0f to 1f
         }
         suggestion = null
         show("⏳ Leyendo la imagen (${w}x$h)... puede tardar unos segundos", null)
-        ocrAll(bmp, 0, ArrayList()) { all -> analyze(bmp, all, zn.first, zn.second, zone == 4, show) }
+        ocrAll(bmp, 0, ArrayList()) { all -> analyze(bmp, all, zn.first, zn.second, zone == 0 || zone == 4, show) }
     }
 
     private fun ocrAll(bmp: Bitmap, i: Int, acc: MutableList<Ln>, done: (List<Ln>) -> Unit) {
@@ -110,7 +110,7 @@ class ImageTest(private val act: Activity) {
         fun inside(l: Ln): Boolean {
             val cy = l.box.exactCenterY(); val cx = l.box.exactCenterX()
             if (cy < top * h || cy > bot * h) return false
-            if (smart) return Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.12f * h && cy <= 0.90f * h
+            if (smart) return Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.08f * h && cy <= 0.95f * h
             return true
         }
         val seen = HashSet<String>()
@@ -124,7 +124,7 @@ class ImageTest(private val act: Activity) {
         val cand0 = rows.filter { it.text.count { c -> c.isLetter() } >= 2 && (scriptOf(it.text) == 0 || scriptOf(it.text) == it.reader) }
             .filter {
                 val cx = it.box.exactCenterX(); val cy = it.box.exactCenterY()
-                Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.12f * h && cy <= 0.90f * h
+                Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.08f * h && cy <= 0.95f * h
             }
         val grp = lowestGroup(cand0)
         suggestion = if (grp.isEmpty()) null else

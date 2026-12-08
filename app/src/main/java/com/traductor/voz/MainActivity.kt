@@ -2,6 +2,7 @@ package com.traductor.voz
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -46,7 +47,7 @@ class MainActivity : Activity() {
         "hi" to "Subtítulos en hindi हिन्दी", "vi" to "Subtítulos en vietnamita",
         "id" to "Subtítulos en indonesio", "pt" to "Subtítulos en portugués",
         "fr" to "Subtítulos en francés", "it" to "Subtítulos en italiano", "de" to "Subtítulos en alemán")
-    private val zones = listOf("Zona: automática", "Zona: horizontal (pantalla completa)",
+    private val zones = listOf("Zona: automática (vertical y horizontal)", "Zona: horizontal (pantalla completa)",
         "Zona: vertical (video arriba)", "Zona: toda la pantalla",
         "Zona: pantalla completa, solo texto centrado (Facebook, TikTok)", "Zona: personalizada (yo elijo)")
     private val audios = listOf("Audio: bajar el volumen del anime mientras habla (recomendado)",
@@ -112,7 +113,19 @@ class MainActivity : Activity() {
             setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         header.addView(ring(R.drawable.ave2, RED))
-        root.addView(header, lp())
+        // Arriba: menú de engranaje con la versión y el registro de cambios
+        val gearRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+        gearRow.addView(TextView(this).apply {
+            text = "v${VersionLog.VERSION}"; textSize = 13f; setTextColor(TEAL); typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(10), 0)
+        })
+        gearRow.addView(TextView(this).apply {
+            text = "⚙"; textSize = 26f; setTextColor(TEAL); gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE); setStroke(dp(2), TEAL) }
+            setOnClickListener { showVersionMenu() }
+        }, LinearLayout.LayoutParams(dp(46), dp(46)))
+        root.addView(gearRow, lp())
+        root.addView(header, lp(4))
 
         root.addView(TextView(this).apply {
             text = "♪ Subtítulos que hablan español ♫"; textSize = 14f; setTextColor(PURPLE)
@@ -121,8 +134,8 @@ class MainActivity : Activity() {
 
         root.addView(TextView(this).apply {
             text = "1. Toca Empezar y acepta compartir TODA la pantalla.\n" +
-                "2. Abre Crunchyroll, activa los subtítulos en inglés y ponlo en pantalla completa (horizontal).\n" +
-                "3. La app lee cada subtítulo y te lo dice en español."
+                "2. Abre tu video con subtítulos (en vertical o en horizontal, de cualquier app).\n" +
+                "3. Espera unos 7 segundos mientras la app aprende qué texto de la pantalla es fijo. Después lee cada subtítulo, también los que ya están en español, y te lo dice en voz alta."
             textSize = 14f; setTextColor(INK)
             background = box(Color.WHITE, YELLOW, 16)
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -159,11 +172,6 @@ class MainActivity : Activity() {
         upd()
         root.addView(zoneBox, lp(8))
         root.addView(spinner(audios) { selAudio = it }, lp(8))
-        root.addView(Switch(this).apply {
-            text = "Leer también los subtítulos que ya están en español"
-            isChecked = true; textSize = 14f; setTextColor(INK)
-            setOnCheckedChangeListener { _, c -> readEs = c }
-        }, lp(10))
 
         btn = Button(this).apply {
             textSize = 18f; isAllCaps = false; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
@@ -235,6 +243,18 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() { imageTest?.close(); super.onDestroy() }
+
+    private fun showVersionMenu() {
+        val body = TextView(this).apply {
+            textSize = 14f; setTextColor(INK); setPadding(dp(20), dp(8), dp(20), dp(8))
+            text = VersionLog.ENTRIES.joinToString("\n\n") { "Versión ${it.first}\n${it.second}" }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("⚙  Versión ${VersionLog.VERSION}")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Cerrar", null)
+            .show()
+    }
 
     private fun refresh() {
         val on = TranslatorService.running

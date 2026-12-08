@@ -177,7 +177,9 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         customTop = intent?.getFloatExtra(EXTRA_TOP, 0.55f) ?: 0.55f
         customBot = intent?.getFloatExtra(EXTRA_BOT, 0.90f) ?: 0.90f
         noiseUntil = 0L
-        readSpanish = intent?.getBooleanExtra(EXTRA_ES, true) ?: true
+        readSpanish = true   // los subtítulos en español también se leen en voz alta
+        seenLines.clear()
+        learningUntil = if (zone == 0 || zone == 4) SystemClock.uptimeMillis() + 7000 else 0L
         am = getSystemService(AudioManager::class.java)
         read = "-"; spoken = "-"; voiceInfo = "iniciando..."; screenInfo = "-"
         lastCand = ""; lastSpoken = ""; stable = 0; emptyCount = 0
@@ -197,7 +199,8 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
             return START_NOT_STICKY
         }
         ready = true
-        state = if (auto) "Buscando subtítulos (idioma automático)..." else "Leyendo subtítulos..."
+        state = if (learningUntil > 0) "Aprendiendo qué texto es fijo en la pantalla (unos 7 s)..."
+            else if (auto) "Buscando subtítulos (idioma automático)..." else "Leyendo subtítulos..."
         publish(true)
         ensureModel(if (auto) "en" else src, null)   // deja lista la traducción más común
         return START_NOT_STICKY
@@ -262,7 +265,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         3 -> 0f to 1f
         4 -> 0f to 1f
         5 -> customTop to maxOf(customBot, customTop + 0.05f).coerceAtMost(1f)
-        else -> if (w > hg) 0.62f to 0.97f else 0.10f to 0.31f
+        else -> 0f to 1f   // automática: pantalla completa, solo texto centrado que cambia (vertical y horizontal)
     }
 
     private fun toBitmap(img: Image): Bitmap {
@@ -311,7 +314,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         val hh = ((hg * bot).toInt() - y0).coerceIn(1, hg - y0)
         val crop = Bitmap.createBitmap(bmp, 0, y0, bmp.width, hh)
         bmp.recycle()
-        val smart = zone == 4
+        val smart = zone == 0 || zone == 4
         screenInfo = "${w}x$hg ${if (w > hg) "horizontal" else "vertical"}, zona ${(top * 100).toInt()}-${(bot * 100).toInt()}%" +
             if (smart) ", solo texto centrado" else ""
         if (busy || !ready) { crop.recycle(); return }
@@ -339,14 +342,33 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
             .addOnFailureListener { cb("") }
     }
 
-    // Pantalla completa: se queda con el texto CENTRADO más bajo (los subtítulos quemados en el video)
-    // y descarta botones, nombres y textos pegados a los lados o en las barras de arriba y abajo
+    // Texto que no cambia (logos, nombres, botones, títulos) se aprende en los primeros segundos y se ignora
+    private class Seen(var first: Long, var last: Long)
+    private val seenLines = HashMap<String, Seen>()
+    @Volatile private var learningUntil = 0L
+
+    private fun isStatic(key: String, now: Long): Boolean {
+        val s = seenLines[key]
+        if (s == null) { seenLines[key] = Seen(now, now); return false }
+        if (now - s.last > 2000) s.first = now      // desapareció un rato: vuelve a contar como nuevo
+        s.last = now
+        return now - s.first > 3000
+    }
+
+    // Pantalla completa: solo texto CENTRADO, que CAMBIA, y el más bajo (los subtítulos del video)
     private fun smartText(t: com.google.mlkit.vision.text.Text, w: Int, hh: Int): String {
-        val lines = t.textBlocks.flatMap { it.lines }.filter { l ->
+        val now = SystemClock.uptimeMillis()
+        if (seenLines.size > 300) seenLines.entries.removeAll { now - it.value.last > 10000 }
+        val fresh = t.textBlocks.flatMap { it.lines }.filter { l ->
             val b = l.boundingBox ?: return@filter false
+            !isStatic(norm(l.text) + "@" + (b.centerY() * 20 / hh), now)
+        }
+        if (now < learningUntil) return ""
+        val lines = fresh.filter { l ->
+            val b = l.boundingBox!!
             val cx = (b.left + b.right) / 2f
             val cy = (b.top + b.bottom) / 2f
-            Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.12f * hh && cy <= 0.90f * hh
+            Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.08f * hh && cy <= 0.95f * hh
         }.sortedBy { it.boundingBox!!.top }
         if (lines.isEmpty()) return ""
         var group = mutableListOf(lines[0])
@@ -359,7 +381,6 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         return group.joinToString("\n") { it.text }
     }
 
-    // Si sale solo kanji (Han) no sabemos si es japonés o chino: probamos con el otro lector
     private fun recognize(crop: Bitmap, idx: Int, smart: Boolean, done: (String, Int) -> Unit) {
         runRec(crop, idx, smart) { t ->
             if (!auto || effScript(t) != 2) { done(t, idx); return@runRec }
@@ -477,6 +498,9 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private fun onOcr(raw: String, used: Int) {
         if (!alive) return
         readerInfo = readerName(used) + if (auto) " (automático)" else " (fijo)"
+        if (state.startsWith("Aprendiendo") && SystemClock.uptimeMillis() >= learningUntil) {
+            state = if (auto) "Buscando subtítulos (idioma automático)..." else "Leyendo subtítulos..."; publish(true)
+        }
         val lines = raw.split("\n").map { it.replace(timeRe, "").trim() }.filter { lineOk(it) }
         val latin = lines.filter { scriptOf(it) == 0 }
         val id = langId

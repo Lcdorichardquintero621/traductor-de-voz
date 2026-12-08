@@ -47,6 +47,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         const val EXTRA_AUDIO = "audio"
         const val EXTRA_TOP = "top"
         const val EXTRA_BOT = "bot"
+        const val EXTRA_ES = "es"
         @Volatile var running = false
         @Volatile var lastReport = "Sin iniciar"
         @Volatile var langText = "🌐 Idioma: —"
@@ -74,6 +75,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
     private var src = "auto"
     private var auto = true
     private var zone = 0
+    private var readSpanish = true
     private var customTop = 0.55f
     private var customBot = 0.90f
     @Volatile private var noiseUntil = 0L
@@ -121,6 +123,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
 
     private fun setLangText() {
         val t = if (lang == "-") "🌐 Idioma: buscando subtítulos..."
+        else if (lang == "es") "🌐 Detectado: Español → se lee tal cual"
         else "🌐 ${if (auto) "Detectado" else "Fijo"}: ${langName(lang)} → Español"
         langText = t
         onLang?.invoke(t)
@@ -174,6 +177,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         customTop = intent?.getFloatExtra(EXTRA_TOP, 0.55f) ?: 0.55f
         customBot = intent?.getFloatExtra(EXTRA_BOT, 0.90f) ?: 0.90f
         noiseUntil = 0L
+        readSpanish = intent?.getBooleanExtra(EXTRA_ES, true) ?: true
         am = getSystemService(AudioManager::class.java)
         read = "-"; spoken = "-"; voiceInfo = "iniciando..."; screenInfo = "-"
         lastCand = ""; lastSpoken = ""; stable = 0; emptyCount = 0
@@ -476,7 +480,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
         val lines = raw.split("\n").map { it.replace(timeRe, "").trim() }.filter { lineOk(it) }
         val latin = lines.filter { scriptOf(it) == 0 }
         val id = langId
-        if (!auto || id == null || latin.isEmpty() || !(zone == 3 || zone == 4)) { processLines(raw, lines, used); return }
+        if (!auto || id == null || latin.isEmpty() || readSpanish || !(zone == 3 || zone == 4)) { processLines(raw, lines, used); return }
         // En español = casi siempre texto de la propia app (botones, avisos): se descarta línea por línea
         val results = HashMap<String, String>()
         var left = latin.size
@@ -515,6 +519,7 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
 
     // ---- Idioma ----
     private fun settleLatin(c: String): String {
+        if (c == "es") { lastLatin = "es"; latinCand = ""; latinVotes = 0; return "es" }
         val code = c.substringBefore("-")
         if (c == "und" || c.contains("-") || TranslateLanguage.fromLanguageTag(code) == null) return lastLatin
         if (code == lastLatin) { latinVotes = 0; latinCand = ""; return lastLatin }
@@ -538,7 +543,10 @@ class TranslatorService : Service(), TextToSpeech.OnInitListener {
 
     private fun deliver(l: String, cand: String) {
         if (!alive) return
-        if (l == "es") {   // ya está en español: no se repite (suele ser texto de la propia app)
+        if (l == "es") {
+            if (readSpanish) {   // el usuario quiere oírlos: se leen tal cual
+                lang = "es"; setLangText(); spoken = cand; publish(true); speak(speakable(cand)); return
+            }
             if (zone == 3 || zone == 4) noiseUntil = SystemClock.uptimeMillis() + 4000
             spoken = "(ya está en español, no se lee)"; publish(true); return
         }

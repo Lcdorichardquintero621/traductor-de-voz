@@ -30,6 +30,8 @@ class ImageTest(private val act: Activity) {
 
     private val names = listOf("Latino", "Japonés", "Chino", "Coreano", "Hindi")
     private var tts: TextToSpeech? = null
+    /** Zona (arriba, abajo) donde parecen estar los subtítulos en la imagen probada */
+    var suggestion: Pair<Float, Float>? = null
 
     fun close() { tts?.shutdown(); tts = null }
 
@@ -73,6 +75,7 @@ class ImageTest(private val act: Activity) {
             5 -> cTop to maxOf(cBot, cTop + 0.05f).coerceAtMost(1f)
             else -> if (w > h) 0.62f to 0.97f else 0.10f to 0.31f
         }
+        suggestion = null
         show("⏳ Leyendo la imagen (${w}x$h)... puede tardar unos segundos", null)
         ocrAll(bmp, 0, ArrayList()) { all -> analyze(bmp, all, zn.first, zn.second, zone == 4, show) }
     }
@@ -117,6 +120,17 @@ class ImageTest(private val act: Activity) {
         val nl = grouped.filter { scriptOf(it.text) in 1..4 }
         val chosen = if (nl.isNotEmpty()) nl else grouped
 
+        // Zona sugerida: texto centrado más bajo (donde suelen ir los subtítulos quemados)
+        val cand0 = rows.filter { it.text.count { c -> c.isLetter() } >= 2 && (scriptOf(it.text) == 0 || scriptOf(it.text) == it.reader) }
+            .filter {
+                val cx = it.box.exactCenterX(); val cy = it.box.exactCenterY()
+                Math.abs(cx - w / 2f) <= 0.2f * w && cy >= 0.12f * h && cy <= 0.90f * h
+            }
+        val grp = lowestGroup(cand0)
+        suggestion = if (grp.isEmpty()) null else
+            (grp.minOf { it.box.top }.toFloat() / h - 0.04f).coerceAtLeast(0f) to
+                (grp.maxOf { it.box.bottom }.toFloat() / h + 0.04f).coerceAtMost(1f)
+
         // Vista previa: franja amarilla = zona que lee; verde = texto que usa; rojo = texto que ignora
         val k = 540f / w
         val prev = Bitmap.createScaledBitmap(bmp, 540, (h * k).toInt(), true).copy(Bitmap.Config.ARGB_8888, true)
@@ -137,6 +151,7 @@ class ImageTest(private val act: Activity) {
         rows.sortedBy { it.box.top }.take(16).forEach { l ->
             sb.append("${if (l in chosen) "✓" else "✗"} [${names[l.reader]} ${(l.box.exactCenterY() * 100 / h).toInt()} %] ${l.text.take(60)}\n")
         }
+        suggestion?.let { sb.append("\n💡 Los subtítulos parecen estar entre el ${(it.first * 100).toInt()} % y el ${(it.second * 100).toInt()} % de la altura. Toca el botón verde de abajo para usar esa zona.\n") }
         if (chosen.isEmpty()) {
             sb.append("\n⚠ No hay ningún subtítulo dentro de la zona. Mira la imagen: si los recuadros caen fuera de la franja amarilla, cambia la zona.")
             show(sb.toString(), prev); return

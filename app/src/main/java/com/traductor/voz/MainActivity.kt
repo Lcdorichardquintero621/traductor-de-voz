@@ -36,6 +36,11 @@ class MainActivity : Activity() {
     private lateinit var testImg: ImageView
     private lateinit var testOut: TextView
     private var imageTest: ImageTest? = null
+    private lateinit var useZoneBtn: Button
+    private var zoneSpinner: Spinner? = null
+    private var topBar: SeekBar? = null
+    private var botBar: SeekBar? = null
+    private var readEs = true
     private val langs = listOf("auto" to "Idioma: automático (recomendado)", "en" to "Subtítulos en inglés", "ja" to "Subtítulos en japonés 日本語",
         "zh" to "Subtítulos en chino 中文", "ko" to "Subtítulos en coreano 한국어",
         "hi" to "Subtítulos en hindi हिन्दी", "vi" to "Subtítulos en vietnamita",
@@ -124,7 +129,9 @@ class MainActivity : Activity() {
         }, lp(16))
 
         root.addView(spinner(langs.map { it.second }) { selLang = it }, lp(14))
-        root.addView(spinner(zones) { selZone = it; customBox?.visibility = if (it == 5) View.VISIBLE else View.GONE }, lp(8))
+        val zv = spinner(zones) { selZone = it; customBox?.visibility = if (it == 5) View.VISIBLE else View.GONE }
+        zoneSpinner = (zv as LinearLayout).getChildAt(0) as Spinner
+        root.addView(zv, lp(8))
 
         // Zona personalizada: 0 % es arriba y 100 % es abajo
         val lbl = TextView(this).apply { textSize = 13f; setTextColor(INK) }
@@ -144,14 +151,19 @@ class MainActivity : Activity() {
             visibility = View.GONE
             addView(lbl)
             addView(TextView(this@MainActivity).apply { text = "Desde (arriba)"; textSize = 12f; setTextColor(INK) })
-            addView(bar(seekTop) { seekTop = it })
+            addView(bar(seekTop) { seekTop = it }.also { topBar = it })
             addView(TextView(this@MainActivity).apply { text = "Hasta (abajo)"; textSize = 12f; setTextColor(INK) })
-            addView(bar(seekBot) { seekBot = it })
+            addView(bar(seekBot) { seekBot = it }.also { botBar = it })
         }
         customBox = zoneBox
         upd()
         root.addView(zoneBox, lp(8))
         root.addView(spinner(audios) { selAudio = it }, lp(8))
+        root.addView(Switch(this).apply {
+            text = "Leer también los subtítulos que ya están en español"
+            isChecked = true; textSize = 14f; setTextColor(INK)
+            setOnCheckedChangeListener { _, c -> readEs = c }
+        }, lp(10))
 
         btn = Button(this).apply {
             textSize = 18f; isAllCaps = false; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
@@ -174,6 +186,18 @@ class MainActivity : Activity() {
         }
         root.addView(testImg, lp(10))
         root.addView(testOut, lp(8))
+        useZoneBtn = Button(this).apply {
+            isAllCaps = false; textSize = 14f; setTextColor(Color.WHITE); stateListAnimator = null
+            background = box(TEAL, TEAL, 24, 0); visibility = View.GONE
+            setOnClickListener {
+                val z = tag as? Pair<*, *> ?: return@setOnClickListener
+                seekTop = ((z.first as Float) * 100).toInt(); seekBot = ((z.second as Float) * 100).toInt()
+                topBar?.progress = seekTop; botBar?.progress = seekBot
+                zoneSpinner?.setSelection(5)
+                Toast.makeText(this@MainActivity, "Zona guardada: $seekTop %–$seekBot %", Toast.LENGTH_SHORT).show()
+            }
+        }
+        root.addView(useZoneBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).apply { topMargin = dp(8) })
 
         banner = TextView(this).apply {
             textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK); gravity = Gravity.CENTER
@@ -247,6 +271,12 @@ class MainActivity : Activity() {
                 testOut.visibility = View.VISIBLE
                 t.run(uri, selZone, seekTop / 100f, seekBot / 100f) { text, bmp ->
                     testOut.text = text
+                    val sg = t.suggestion
+                    if (sg != null) {
+                        useZoneBtn.tag = sg
+                        useZoneBtn.text = "✅ Usar esta zona para leer en vivo (${(sg.first * 100).toInt()}–${(sg.second * 100).toInt()} %)"
+                        useZoneBtn.visibility = View.VISIBLE
+                    } else useZoneBtn.visibility = View.GONE
                     if (bmp != null) { testImg.setImageBitmap(bmp); testImg.visibility = View.VISIBLE }
                 }
             }
@@ -261,7 +291,8 @@ class MainActivity : Activity() {
                 .putExtra(TranslatorService.EXTRA_ZONE, selZone)
                 .putExtra(TranslatorService.EXTRA_TOP, seekTop / 100f)
                 .putExtra(TranslatorService.EXTRA_BOT, seekBot / 100f)
-                .putExtra(TranslatorService.EXTRA_AUDIO, selAudio))
+                .putExtra(TranslatorService.EXTRA_AUDIO, selAudio)
+                .putExtra(TranslatorService.EXTRA_ES, readEs))
             TranslatorService.running = true
             refresh()
         } else {
